@@ -38,7 +38,7 @@
 #   /var/lib/wl-cast/letsencrypt                    certbot's account and certificates
 #   /var/log/wl-cast-cert.log                every result
 #
-# Needs certbot, nft, curl and openssl in PATH (a distribution wraps them
+# Needs certbot, nft, ip, curl and openssl in PATH (a distribution wraps them
 # in: sudo gives a bare environment).
 #
 # State: the same steps worked from a Tesla on the phone's hotspot with
@@ -67,6 +67,10 @@ le=/var/lib/wl-cast/letsencrypt
 
 say() {
     mkdir -p "$dir"
+    # The stream runs as the user and must reach key.pem (group users): with
+    # root's umask at 077 the directories were root-only, and the stream fell
+    # back to its self-signed certificate.
+    chmod 755 "${dir%/*}" "$dir"
     echo "$*" > "$dir/status"
     echo "$(date '+%F %T') $*" >> /var/log/wl-cast-cert.log
     echo "$*"
@@ -88,16 +92,26 @@ setting() {
 # gives 10.42.0.1 to its first shared connection, 10.42.1.1 to a second);
 # a fixed `dnat to 10.42.0.1' did not.  The hotspot runs on wlan0, or on
 # ap0 beside a Wi-Fi network (the Pro¹x's Keep Wi-Fi).
-redirect() {
-    nft delete table ip wl_cast 2>/dev/null || true
-    [ -n "$1" ] || return 0
+# Kernels without NFT_REDIR (the Pro¹x's) refuse the redirect ("Could not
+# process rule: No such file or directory"): then a dnat to the hotspot's own
+# address (ap0 beside a Wi-Fi network, else wlan0), which needs only NFT_NAT.
+redirect_rule() {
     printf '%s\n' \
         'table ip wl_cast {' \
         '    chain prerouting {' \
         '        type nat hook prerouting priority dstnat - 1;' \
-        "        iifname { \"wlan0\", \"ap0\" } ip daddr $1 tcp dport { 443, 8443 } redirect to :8443" \
+        "        iifname { \"wlan0\", \"ap0\" } ip daddr $1 tcp dport { 443, 8443 } $2" \
         '    }' \
-        '}' | nft -f - || { say "$domain: nft could not set the redirect"; return 1; }
+        '}'
+}
+redirect() {
+    nft delete table ip wl_cast 2>/dev/null || true
+    [ -n "$1" ] || return 0
+    redirect_rule "$1" "redirect to :8443" | nft -f - 2>/dev/null && return 0
+    hotspot=$(for i in ap0 wlan0; do ip -4 -o addr show dev "$i" 2>/dev/null; done |
+                  awk '{ sub("/.*", "", $4); print $4; exit }')
+    [ -n "$hotspot" ] && redirect_rule "$1" "dnat to $hotspot:8443" | nft -f - ||
+        { say "$domain: nft could not set the redirect"; return 1; }
 }
 
 # No name: no redirect, and the stream back to the phone's own certificate.

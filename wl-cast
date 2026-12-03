@@ -248,7 +248,19 @@ https_name() {                  # https_name ADDRS
     conf=${XDG_CONFIG_HOME:-$HOME/.config}/wl-cast/https.conf
     grep -qE '^[[:space:]]*STREAM_DOMAIN=[[:space:]]*["'"'"']?[a-z0-9]' "$conf" 2>/dev/null || return 0
     printf '%s\n' "$1" | grep -q "^10\.42\." || return 0
-    cert=$(command -v wl-cast-cert) || { echo "wl-cast: HTTPS name: wl-cast-cert not found" >&2; return 0; }
+    # The first wl-cast-cert in PATH that sudo allows without a password: a
+    # sudoers line names one path, and a wrapper (a distribution's) may put
+    # another copy first in PATH.
+    local d
+    cert=
+    local IFS=:
+    for d in $PATH; do
+        [ -x "$d/wl-cast-cert" ] && sudo -n -l "$d/wl-cast-cert" >/dev/null 2>&1 &&
+            { cert=$d/wl-cast-cert; break; }
+    done
+    unset IFS
+    [ -n "$cert" ] || cert=$(command -v wl-cast-cert) ||
+        { echo "wl-cast: HTTPS name: wl-cast-cert not found" >&2; return 0; }
     result=$(timeout 300 sudo -n "$cert" 2>&1 | tail -1)
     case "$result" in
         "sudo: "*) echo "wl-cast: HTTPS name: $result (allow sudo $cert without a password, or run it yourself)" >&2 ;;
