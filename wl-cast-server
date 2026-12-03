@@ -2260,15 +2260,7 @@ class Screen:
             if ws["output"] != self.name:
                 swaymsg(f'workspace "{ws["name"]}"')
                 swaymsg(f"move workspace to output {self.name}")
-        swaymsg(f"focus output {PANEL}")
-        swaymsg("workspace mirror")
-        try:
-            self.mirror = subprocess.Popen(
-                ["wl-mirror", "--fullscreen-output", PANEL, self.name],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL)
-        except OSError as e:
-            log_line(f"no mirror on the panel: {e}")
+        self.start_mirror()
         time.sleep(1)
         swaymsg(f"focus output {self.name}")
         # One of the phone's workspaces in front: an empty "stream" left from
@@ -2279,6 +2271,15 @@ class Screen:
             swaymsg(f'workspace "{mine[0]}"')
 
         def guard():
+            # The mirror gone (it exited as the panel blanked, the phone
+            # locked or the keyboard slid): started again.  Without it the
+            # panel showed an empty "mirror" workspace while the focus stayed
+            # on this output, which it no longer showed: no window, no menu
+            # reachable, the stream not stoppable (author, 2026-12-03).
+            if self.mirror and self.mirror.poll() is not None:
+                log_line(f"mirror ended ({self.mirror.returncode}); started again")
+                self.start_mirror()
+                return GLib.SOURCE_CONTINUE
             focused = next((w["output"] for w in sway("-t", "get_workspaces") or []
                             if w.get("focused")), None)
             if focused and focused != self.name:
@@ -2286,6 +2287,22 @@ class Screen:
                                capture_output=True, timeout=5)
             return GLib.SOURCE_CONTINUE
         self.guard = GLib.timeout_add_seconds(2, guard)
+
+    def start_mirror(self):
+        """wl-mirror on the panel, on its workspace "mirror", showing this
+        output."""
+        swaymsg = lambda command: subprocess.run(["swaymsg", "--", command],
+                                                 capture_output=True, timeout=5)
+        swaymsg(f"focus output {PANEL}")
+        swaymsg("workspace mirror")
+        try:
+            self.mirror = subprocess.Popen(
+                ["wl-mirror", "--fullscreen-output", PANEL, self.name],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+        except OSError as e:
+            self.mirror = None
+            log_line(f"no mirror on the panel: {e}")
 
     @classmethod
     def kept(cls, size):
