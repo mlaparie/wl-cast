@@ -251,11 +251,15 @@ https_name() {                  # https_name ADDRS
     # The first wl-cast-cert in PATH that sudo allows without a password: a
     # sudoers line names one path, and a wrapper (a distribution's) may put
     # another copy first in PATH.
-    local d
+    # "sudo -l COMMAND" says yes to a command allowed with a password too,
+    # so the path is looked up in sudo's NOPASSWD rules instead.
+    local d rules
+    rules=$(sudo -n -l 2>/dev/null | grep NOPASSWD)
     cert=
     local IFS=:
     for d in $PATH; do
-        [ -x "$d/wl-cast-cert" ] && sudo -n -l "$d/wl-cast-cert" >/dev/null 2>&1 &&
+        [ -x "$d/wl-cast-cert" ] &&
+            printf '%s\n' "$rules" | grep -qE "[ ,:]$d/wl-cast-cert(,|\$| )" &&
             { cert=$d/wl-cast-cert; break; }
     done
     unset IFS
