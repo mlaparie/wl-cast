@@ -19,6 +19,15 @@ they trust.
    resolves names through its own DNS (a car's): a real certificate for a
    domain of yours, and the host's hotspot answering for it.
 
+Without a domain, `-v wan` gives a trusted HTTPS link through Tailscale
+Funnel (`*.ts.net`); it goes through the internet, so on a hotspot it is
+slower and needs the host online.
+
+A trusted certificate for the hotspot's address itself (`https://10.42.0.1`)
+cannot be had: certificate authorities, Let's Encrypt's IP certificates
+included, only certify public addresses they can reach to validate, and a
+staging or self-made certificate is not trusted by the car either.
+
 ## wl-cast-cert
 
 How it works, as tesla-carplay does it:
@@ -62,7 +71,8 @@ gives it.
    the redirect is back after a reboot and the certificate renewed when
    due.  That needs sudo without a password for it, a sudoers line such as
    `%wheel ALL=(root) NOPASSWD: /usr/bin/wl-cast-cert` (your
-   distribution's path to it), else `wl-cast start` says so and goes on
+   distribution's path to it; `wl-cast start` takes the copy in its PATH
+   that this line names), else `wl-cast start` says so and goes on
    with the host's own certificate.  Offline (no internet on the host), a
    certificate from before is kept and the redirect still set.
 5. Start the stream on the hotspot (`wl-cast start -v hotspot`) and open
@@ -85,6 +95,8 @@ Another provider: a script `wl-cast-dns-NAME` doing what
 With no `STREAM_DOMAIN`, wl-cast-cert removes the redirect and the server
 goes back to its own certificate.
 
-As root, wl-cast-cert needs `certbot`, `nft`, `curl` and `openssl` in its
-PATH (sudo gives a bare one); it says which is missing.  The redirect goes
-to port 8443: keep wl-cast's `-t` at its default.
+As root, wl-cast-cert needs `certbot`, `nft`, `ip`, `curl` and `openssl` in
+its PATH (sudo gives a bare one); it says which is missing.  It makes
+`/var/lib/wl-cast` and `tls/` readable (755), as the server runs as the user.
+The redirect goes to port 8443: keep wl-cast's `-t` at its default.  Without
+the kernel's NFT_REDIR it uses a dnat to the hotspot's address instead.
