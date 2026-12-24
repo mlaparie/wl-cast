@@ -45,6 +45,9 @@
 #                (INFO, SET, sound, AV SYNC, mode), nothing acting on the
 #                host (touch, keys, buttons, screen mode, DIM, STOP:
 #                hidden, and refused by the server)
+#   -W           the page's button bars hidden, their buttons on the
+#                three-finger wheel only (a touch screen's): the whole
+#                picture uncovered
 #   -v VISIBILITY  who can reach the stream: hotspot (only the devices on
 #                this machine's hotspot), usb (only a computer on a USB
 #                cable, through USB networking) or lan (default: any device that
@@ -90,6 +93,23 @@ running() { [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; }
 
 usage() { awk 'NR > 2 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }
 
+# A screen of the stream's own that the server left behind (it was cut off
+# before its end): its mirror ended, the screen removed, and the panel on
+# another workspace than the empty "mirror" (author, 2026-12-23: the phone
+# showed only that after a stream).
+screen_left() {
+    local out p ws
+    out=$(cat "$rt/wl-cast-output" 2>/dev/null) && [ -n "$out" ] || return 0
+    rm -f "$rt/wl-cast-output"
+    for p in $(pgrep -u "$(id -u)" -x wl-mirror); do
+        tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q " $out $" && kill "$p"
+    done
+    swaymsg "output $out unplug" >/dev/null 2>&1
+    ws=$(swaymsg -t get_workspaces -r | jq -r '[.[] | select(.name != "mirror")][0].name // empty')
+    if [ -n "$ws" ]; then swaymsg "workspace \"$ws\"" >/dev/null
+    else swaymsg "workspace number 1" >/dev/null; fi
+}
+
 stop() {
     # The server takes a few seconds to end; a start right after found its
     # port still taken and ended at once (2026-11-22): wait for it, 10 s.
@@ -99,6 +119,7 @@ stop() {
         for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
     fi
     rm -f "$pid_file" "$links_file"
+    screen_left
     [ -f "$funnel" ] && tailscale funnel --https=443 off >/dev/null 2>&1
     rm -f "$funnel"
     sound_down
@@ -310,9 +331,9 @@ start() {
         key=$(LC_ALL=C tr -dc 'a-km-z2-9' < /dev/urandom 2>/dev/null | head -c 5)
         echo "$key" > "$key_file"
     fi
-    view=
+    view= wheel=
     long=$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/wl-cast-size" 2>/dev/null)
-    while getopts o:a:p:t:k:f:l:b:s:A:v:w:dTnh o; do
+    while getopts o:a:p:t:k:f:l:b:s:A:v:w:dTnWh o; do
         case $o in
             o) WL_CAST_PANEL=$OPTARG ;; a) addr=$OPTARG ;; p) port=$OPTARG ;; t) tls=$OPTARG ;;
             k) key=$OPTARG ;; f) fps=$OPTARG ;; l) long=$OPTARG ;;
@@ -322,6 +343,7 @@ start() {
             w) [ "$OPTARG" = off ] && export WL_CAST_AWAKE=0 ;;
             d) dims="dim${dims#dim}" ;; T) dims="${dims:-dim} touch" ;; h) usage; exit ;;
             n) view=--view-only ;;
+            W) wheel=--wheel-only ;;
             *) usage >&2; exit 2 ;;
         esac
     done
@@ -352,7 +374,7 @@ start() {
     sound_up
     setsid wl-cast-server --raw "${w}x$h@$fps" ${key:+--key "$key"} --tls "$tls" \
         --screen "$screen" --approve "$approve" --visibility "$who" \
-        --portal "$turn" $view --interactive "$port" \
+        --portal "$turn" $view $wheel --interactive "$port" \
         wf-recorder -D -r "$fps" -F "$filter" -m rawvideo -c rawvideo -x nv12 -f pipe:1 -- \
         wf-recorder -D -r "$fps" -m ivf -c libvpx -x yuv420p -p deadline=realtime \
             -p cpu-used=8 -p threads=4 -p b=4000000 -p g="$fps" -f pipe:1 \

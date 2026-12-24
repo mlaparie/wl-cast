@@ -293,6 +293,7 @@ button.flash{animation:flash .3s ease-out}
 #wheel text.mid{font-weight:700;fill:#fff}
 #wheel circle.mark{fill:#fff;stroke:#000;stroke-width:1.5}
 #bar[data-view] .host,#bar[data-view] ~ #kbar{display:none}
+#bar[data-wheel],#bar[data-wheel] ~ #kbar{display:none}
 /* LOW: the bar at the bottom, and KEYSTOP: the keys at the top, each on
    its own (author, 2026-11-25), out from under something that covers an
    edge (a car's dashboard).  On the same edge, the keys go beside the
@@ -927,11 +928,22 @@ sy.onclick = async () => {
   log({ev: "resync"});
 };
 // Sound: browsers start a page muted; the first touch turns it on when the
-// sound was left on.
+// sound was left on.  Muted, the sound's track is out of the video element
+// too: a muted element still playing it counts as playing sound, and a
+// car's browser then took the car's sound from its other sources (author,
+// 2026-12-24).
 const bu = document.getElementById("bu");
+let soundTrack = null;
 function showSound() { bu.textContent = v.muted ? "MUTED" : "SOUND"; }
+function soundPlayed(on) {
+  if (!soundTrack) return;
+  const has = media.getAudioTracks().includes(soundTrack);
+  if (on && !has) media.addTrack(soundTrack);
+  else if (!on && has) media.removeTrack(soundTrack);
+}
 function sound(on) {
   v.muted = !on;
+  soundPlayed(on);
   v.play().catch(err => log({ev: "play-failed", err: String(err), sound: on}));
   showSound();
 }
@@ -1046,8 +1058,9 @@ pc.onconnectionstatechange = () => {
 // Picture and sound in one stream, played by the video element.
 const media = new MediaStream();
 pc.ontrack = e => {
-  if (e.track.kind === "audio") arx = e.receiver; else vrx = e.receiver;
-  media.addTrack(e.track);
+  if (e.track.kind === "audio") { arx = e.receiver; soundTrack = e.track; }
+  else vrx = e.receiver;
+  if (e.track.kind !== "audio" || !v.muted) media.addTrack(e.track);
   applyDelay();
   if (v.srcObject !== media) {
     v.srcObject = media;
@@ -1507,9 +1520,13 @@ function mouseMove(e) {
 // the buttons (the owner's by their [group NAME], then INPUT, PICTURE,
 // SOUND, STREAM, PAGE); the outer ring, the actions of the group the
 // fingers point at, fanned out around it.  Aim by moving the three fingers
-// from where they were held (the dead zone in the middle), lift to pick;
-// lifted in the middle or off a sector, it hides.  The pick is frozen
-// when the first finger leaves, since the others' centre jumps then.
+// from where they were held (the dead zone in the middle), lift to pick.
+// Lifted with no action aimed, it stays, for one finger: aimed from the
+// wheel's centre, picked where it lifts; lifted on a group, its actions
+// stay shown; in the middle or off the wheel, it hides (author,
+// 2026-12-24: three fingers held while aiming covered the picture).  The
+// pick is frozen when the first finger leaves, since the others' centre
+// jumps then.
 // The wheel is drawn clamped on screen; the aim is the fingers' movement
 // from their start, so it reads the same at an edge.
 const wheel = document.getElementById("wheel");
@@ -1645,7 +1662,35 @@ function pickWheel() {
   b.click();
 }
 function hideWheel() { wheelOn = null; wheel.style.display = "none"; wheel.textContent = ""; }
-wheel.onclick = e => { if (e.target === wheel) hideWheel(); };
+// One finger on the wheel left open.
+function wheelFinger(e) {
+  const w = wheelOn;
+  w.ox = w.cx; w.oy = w.cy; w.frozen = false;
+  aimWheel(e.clientX, e.clientY);
+}
+wheel.addEventListener("pointerdown", e => {
+  const w = wheelOn;
+  if (!w || !w.open || w.finger != null) return;
+  e.preventDefault();
+  w.finger = e.pointerId;
+  wheelFinger(e);
+});
+wheel.addEventListener("pointermove", e => {
+  const w = wheelOn;
+  if (!w || w.finger !== e.pointerId) return;
+  e.preventDefault();
+  wheelFinger(e);
+});
+function wheelLift(e) {
+  const w = wheelOn;
+  if (!w || w.finger !== e.pointerId) return;
+  w.finger = null;
+  const d = Math.hypot(e.clientX - w.cx, e.clientY - w.cy);
+  if (e.type === "pointercancel" || d < w.r0 || d > w.R + 20) { hideWheel(); log({ev: "wheel-off"}); }
+  else if (w.a >= 0) pickWheel();
+}
+wheel.addEventListener("pointerup", wheelLift);
+wheel.addEventListener("pointercancel", wheelLift);
 let triple = false;
 function press(e) {
   if (captured) return;
@@ -1768,6 +1813,7 @@ function release(e) {
     if (active.size === 0) {
       triple = false; padLast = null; scrollAt = null; padHeld = false;
       if (wheelTimer) { clearTimeout(wheelTimer); wheelTimer = null; cfg.folded = !cfg.folded; save(); showFold(); }
+      else if (wheelOn && wheelOn.a < 0) { wheelOn.open = true; log({ev: "wheel-open"}); }
       else pickWheel();
     }
     return;
@@ -2276,9 +2322,13 @@ class Screen:
             # panel showed an empty "mirror" workspace while the focus stayed
             # on this output, which it no longer showed: no window, no menu
             # reachable, the stream not stoppable (author, 2026-12-03).
+            # Not while the panel is off: there it would only end again.
             if self.mirror and self.mirror.poll() is not None:
-                log_line(f"mirror ended ({self.mirror.returncode}); started again")
-                self.start_mirror()
+                panel = next((o for o in sway("-t", "get_outputs") or []
+                              if o["name"] == PANEL), {})
+                if panel.get("power", True) and panel.get("dpms", True):
+                    log_line(f"mirror ended ({self.mirror.returncode}); started again")
+                    self.start_mirror()
                 return GLib.SOURCE_CONTINUE
             focused = next((w["output"] for w in sway("-t", "get_workspaces") or []
                             if w.get("focused")), None)
@@ -2344,6 +2394,7 @@ class Screen:
         back = next((n for n in shown if n in left), left[0] if left else "")
         subprocess.run(["swaymsg", "--", f'workspace "{back}"' if back else "workspace number 1"],
                        capture_output=True, timeout=5)
+        log_line(f"screen of its own {self.name} removed; the panel on {back or '1'}")
 
 
 screen = None
@@ -3715,6 +3766,9 @@ remote = None
 # the screen mode, DIM, FREE, STOP), and refused here as well whatever the
 # page sends: input, buttons, DIM and STOP on the channel, /screen.
 VIEW_ONLY = False
+# --wheel-only: the page's button bars hidden, their buttons still on the
+# three-finger wheel: the picture uncovered (author, 2026-12-24).
+WHEEL_ONLY = False
 LOG = os.path.join(os.environ.get("XDG_STATE_HOME")
                    or os.path.expanduser("~/.local/state"),
                    "wl-cast", "stream.log")
@@ -4665,6 +4719,8 @@ class Handler(BaseHTTPRequestHandler):
             if VIEW_ONLY:
                 page = page.replace(b'<div id="bar">', b'<div id="bar" data-view>')
                 top = bottom = b""
+            if WHEEL_ONLY:
+                page = page.replace(b'<div id="bar"', b'<div id="bar" data-wheel', 1)
             self.reply(page.replace(b"<!--BUTTONS-->", top)
                        .replace(b"<!--KBUTTONS-->", bottom)
                        if remote else PAGE,
@@ -4939,14 +4995,48 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+phone_restored = threading.Lock()
+
+
+def restore_phone():
+    """What the phone shows, its touches, Wi-Fi and screen as before the
+    stream, once: at the end, before the pipelines, or from the end's time
+    limit when the end hung.  Behind the pipelines, the limit cut them off,
+    and the stream's screen, its mirror workspace and power saving stayed
+    (author, 2026-11-19)."""
+    if not phone_restored.acquire(blocking=False):
+        return
+    if panel_touch:
+        panel_touch.stop()
+    if screen:
+        screen.stop()
+    wifi_hold(False)
+    # The panel dimmed for the stream (wl-cast dim, -d) lit again.
+    try:
+        subprocess.run(["wl-cast", "dim", "off"], timeout=10,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if caffeinated[0]:
+        try:
+            caffeine_off()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def main_loop():
     """A loop that SIGTERM and SIGINT end."""
     loop = GLib.MainLoop()
 
     def quit_loop(*_args):
         # Stopping a pipeline with a viewer half connected can hang (seen
-        # 2026-11-18, the interactive offer unanswered): out within 8 s.
-        threading.Timer(8, lambda: os._exit(0)).start()
+        # 2026-11-18, the interactive offer unanswered): out within 8 s,
+        # the phone put back first if the end had not done it yet.
+        def cut():
+            log_line("the end hung: cut off after 8 s")
+            restore_phone()
+            os._exit(0)
+        threading.Timer(8, cut).start()
         loop.quit()
 
     signal.signal(signal.SIGTERM, quit_loop)
@@ -4979,7 +5069,7 @@ def main():
     if sys.argv[1:2] == ["udp"] and len(sys.argv) > 5:
         send_udp(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])
         return
-    global remote, portal, producer, VIEW_ONLY, CODEC
+    global remote, portal, producer, VIEW_ONLY, WHEEL_ONLY, CODEC
     args = sys.argv[1:]
     if args[:1] == ["--raw"]:
         Handler.size, args = args[1], args[2:]
@@ -5073,6 +5163,10 @@ def main():
         own_args.append("--view-only")
         VIEW_ONLY = True
         args = args[1:]
+    if args[:1] == ["--wheel-only"]:
+        own_args.append("--wheel-only")
+        WHEEL_ONLY = True
+        args = args[1:]
     if args[:1] == ["--interactive"]:
         own_args.append("--interactive")
         args = args[1:]
@@ -5110,26 +5204,8 @@ def main():
     try:
         loop.run()
     finally:
-        # What the phone shows and its Wi-Fi first, quick and what matters:
-        # behind the pipelines, the end's time limit cut them off, and the
-        # stream's screen, its mirror workspace and power saving stayed
-        # (author, 2026-11-19).
-        if panel_touch:
-            panel_touch.stop()
-        if screen:
-            screen.stop()
-        wifi_hold(False)
-        # The panel dimmed for the stream (wl-cast dim, -d) lit again.
-        try:
-            subprocess.run(["wl-cast", "dim", "off"], timeout=10,
-                           stdin=subprocess.DEVNULL, capture_output=True)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        if caffeinated[0]:
-            try:
-                caffeine_off()
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        log_line("stopping")
+        restore_phone()
         with session_lock:
             current = session
         if current:
